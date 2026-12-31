@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bolão 2027</title>
+<style>
+  :root { color-scheme: light dark; --fundo:#eef4ef; --texto:#10291b; --campo:#146b3a; --bola:#ffd23f; }
+  @media (prefers-color-scheme: dark) { :root { --fundo:#0c1f15; --texto:#eaf5ee; } }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--fundo); color:var(--texto); }
+  header { background:var(--campo); color:#fff; padding:32px 20px; border-bottom:6px solid var(--bola); }
+  h1 { margin:0; font-size:2rem; }
+  main { padding:24px 20px; max-width:420px; margin:auto; }
+  button { width:100%; padding:14px; font-size:1.05rem; font-weight:600; border:0; border-radius:8px; background:var(--bola); color:#10291b; }
+  [hidden] { display:none; }
+</style>
+</head>
+<body>
+<header><h1>Bolão 2027</h1></header>
+<main>
+  <p id="msg" role="status">Entre para dar seus palpites.</p>
+  <button id="entrar">Entrar com Google</button>
+  <button id="sair" hidden>Sair</button>
+</main>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
+  import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
+    from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyCRJXUTud_T4u_OBDYbAjCFRnRigH16JYc",
+    authDomain: "bolao-2027-240db.firebaseapp.com",
+    projectId: "bolao-2027-240db",
+    storageBucket: "bolao-2027-240db.firebasestorage.app",
+    messagingSenderId: "493560189118",
+    appId: "1:493560189118:web:8508f6132e4492c50b4eef"
+  };
+
+  const auth = getAuth(initializeApp(firebaseConfig));
+  const $ = id => document.getElementById(id);
+
+  $("entrar").onclick = async () => {
+    try { await signInWithPopup(auth, new GoogleAuthProvider()); }
+    catch (e) { $("msg").textContent = "Não deu para entrar. Código do erro: " + e.code; }
+  };
+  $("sair").onclick = () => signOut(auth);
+
+  onAuthStateChanged(auth, u => {
+    $("msg").textContent = u ? "Você entrou como " + (u.displayName || u.email) + "." : "Entre para dar seus palpites.";
+    $("entrar").hidden = !!u;
+    $("sair").hidden = !u;
+  });
+</script>
+</body>
+</html>
