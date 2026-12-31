@@ -12,7 +12,14 @@
   h1 { margin:0; font-size:2rem; }
   main { padding:24px 20px; max-width:420px; margin:auto; }
   button { width:100%; padding:14px; font-size:1.05rem; font-weight:600; border:0; border-radius:8px; background:var(--bola); color:#10291b; }
-  [hidden] { display:none; }
+  [hidden] { display:none !important; }
+  input,select,textarea { font:inherit; padding:8px; border:1px solid #789; border-radius:6px; box-sizing:border-box; }
+  .w { width:100%; margin:6px 0; }
+  .jogo { display:grid; grid-template-columns:1fr 52px 12px 52px 1fr; gap:6px; align-items:center; margin:8px 0; }
+  .jogo input { width:52px; text-align:center; }
+  .jogo span:first-child { text-align:right; }
+  table { width:100%; border-collapse:collapse; } td,th { padding:6px 4px; border-bottom:1px solid #7896; text-align:left; }
+  h2 { margin-top:28px; }
 </style>
 </head>
 <body>
@@ -20,10 +27,30 @@
 <main>
   <p id="msg" role="status">Entre para dar seus palpites.</p>
   <button id="entrar">Entrar com Google</button>
-  <button id="sair" hidden>Sair</button>
+  <section id="app" hidden>
+    <select id="sel" class="w"></select>
+    <p id="prazo"></p>
+    <div id="jogos"></div>
+    <button id="salvar">Salvar palpites</button>
+    <h2>Ranking</h2>
+    <table id="rank"></table>
+    <section id="admin" hidden>
+      <h2>Administrador</h2>
+      <input id="nome" class="w" placeholder="Nome da rodada (ex.: Paulistão R1)">
+      <label>Início do 1º jogo<input id="inicio" class="w" type="datetime-local"></label>
+      <textarea id="lista" class="w" rows="6" placeholder="Um jogo por linha:&#10;Santos x Palmeiras"></textarea>
+      <button id="criar">Criar rodada</button>
+      <h2>Resultados da rodada escolhida</h2>
+      <div id="res"></div>
+      <button id="gravar">Gravar resultados</button>
+    </section>
+  </section>
+  <p><button id="sair" hidden>Sair</button></p>
 </main>
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
+  import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, Timestamp }
+    from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
   import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
     from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
 
@@ -36,7 +63,10 @@
     appId: "1:493560189118:web:8508f6132e4492c50b4eef"
   };
 
-  const auth = getAuth(initializeApp(firebaseConfig));
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app), db = getFirestore(app);
+  const ADMIN = "pjrxT5lq3hUJlz0ieQXeOpi78Cx2";
+  let rodadas = [];
   const $ = id => document.getElementById(id);
 
   $("entrar").onclick = async () => {
@@ -45,10 +75,112 @@
   };
   $("sair").onclick = () => signOut(auth);
 
-  onAuthStateChanged(auth, u => {
-    $("msg").textContent = u ? "Você entrou como " + (u.displayName || u.email) + "." : "Entre para dar seus palpites.";
+  const esc = t => String(t).replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";");
+  const atual = () => rodadas.find(r => r.id === $("sel").value);
+  const erro = e => alert("Não foi possível: " + (e.code || e.message));
+
+  function linhas(r, valores, travado) {
+    return r.jogos.map((j, i) => {
+      const v = valores[i] || {};
+      const campo = k => `<input type="number" min="0" inputmode="numeric" data-i="${i}" data-k="${k}" value="${esc(v[k] ?? "")}" ${travado ? "disabled" : ""}>`;
+      return `<div class="jogo"><span>${esc(j.casa)}</span>${campo("c")}x${campo("f")}<span>${esc(j.fora)}</span></div>`;
+    }).join("");
+  }
+  function ler(id) {
+    const p = {};
+    $(id).querySelectorAll("input").forEach(el => {
+      if (el.value !== "") (p[el.dataset.i] ||= {})[el.dataset.k] = parseInt(el.value, 10);
+    });
+    for (const i in p) if (p[i].c === undefined || p[i].f === undefined) delete p[i];
+    return p;
+  }
+
+  async function mostrar() {
+    const r = atual();
+    if (!r) { $("jogos").innerHTML = $("res").innerHTML = ""; $("prazo").textContent = "Nenhuma rodada cadastrada."; $("salvar").hidden = true; return; }
+    const snap = await getDoc(doc(db, "rodadas", r.id, "palpites", auth.currentUser.uid));
+    if (atual() !== r) return;
+    const fechado = Date.now() >= r.prazo.toMillis();
+    $("prazo").textContent = (fechado ? "Palpites encerrados em " : "Palpites até ") + r.prazo.toDate().toLocaleString("pt-BR");
+    $("jogos").innerHTML = linhas(r, snap.data()?.p || {}, fechado);
+    $("res").innerHTML = linhas(r, r.resultados || {}, false);
+    $("salvar").hidden = fechado;
+  }
+
+  async function ranking() {
+    const T = {};
+    (await getDocs(collection(db, "jogadores"))).forEach(d => T[d.id] = { nome: d.data().nome, pts: 0, exatos: 0, ultima: 0 });
+    const comRes = rodadas.filter(r => Date.now() > r.prazo.toMillis() && Object.keys(r.resultados || {}).length);
+    for (const [n, r] of comRes.entries()) {
+      (await getDocs(collection(db, "rodadas", r.id, "palpites"))).forEach(d => {
+        const t = T[d.id];
+        if (!t) return;
+        for (const [i, real] of Object.entries(r.resultados)) {
+          const p = d.data().p?.[i];
+          if (!p) continue;
+          const exato = p.c === real.c && p.f === real.f;
+          const pts = exato ? 3 : Math.sign(p.c - p.f) === Math.sign(real.c - real.f) ? 1 : 0;
+          t.pts += pts; t.exatos += exato ? 1 : 0;
+          if (n === comRes.length - 1) t.ultima += pts;
+        }
+      });
+    }
+    const ordem = Object.values(T).sort((a, b) => b.pts - a.pts || b.exatos - a.exatos || b.ultima - a.ultima);
+    $("rank").innerHTML = "<tr><th>#</th><th>Nome</th><th>Pts</th><th>Exatos</th><th>Rodada</th></tr>" +
+      ordem.map((t, i) => `<tr><td>${i + 1}</td><td>${esc(t.nome)}</td><td>${t.pts}</td><td>${t.exatos}</td><td>${t.ultima}</td></tr>`).join("");
+  }
+
+  async function carregar(escolhida) {
+    const s = await getDocs(collection(db, "rodadas"));
+    rodadas = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.prazo.toMillis() - b.prazo.toMillis());
+    $("sel").innerHTML = rodadas.map(r => `<option value="${esc(r.id)}">${esc(r.nome)}</option>`).join("");
+    const aberta = rodadas.find(r => r.prazo.toMillis() > Date.now()) || rodadas.at(-1);
+    if (aberta) $("sel").value = escolhida || aberta.id;
+    await mostrar();
+    await ranking();
+  }
+
+  $("sel").onchange = () => mostrar().catch(erro);
+  $("salvar").onclick = async () => {
+    try {
+      await setDoc(doc(db, "rodadas", atual().id, "palpites", auth.currentUser.uid), { p: ler("jogos") });
+      alert("Palpites salvos!");
+    } catch (e) { erro(e); }
+  };
+  $("criar").onclick = async () => {
+    const nome = $("nome").value.trim(), inicio = $("inicio").value;
+    const jogos = $("lista").value.split("\n").map(l => l.split(/\s+x\s+/i))
+      .filter(a => a.length === 2).map(([casa, fora]) => ({ casa: casa.trim(), fora: fora.trim() }));
+    if (!nome || !inicio || !jogos.length) return alert("Preencha nome, horário e jogos (Time x Time).");
+    const id = nome.replaceAll("/", "-");
+    if (rodadas.some(r => r.id === id) && !confirm("Essa rodada já existe. Substituir?")) return;
+    try {
+      await setDoc(doc(db, "rodadas", id), { nome, jogos, resultados: {},
+        prazo: Timestamp.fromMillis(new Date(inicio).getTime() - 60000) });
+      await carregar(id);
+      alert("Rodada criada com " + jogos.length + " jogo(s).");
+    } catch (e) { erro(e); }
+  };
+  $("gravar").onclick = async () => {
+    try {
+      const id = atual().id;
+      await updateDoc(doc(db, "rodadas", id), { resultados: ler("res") });
+      await carregar(id);
+      alert("Resultados gravados.");
+    } catch (e) { erro(e); }
+  };
+
+  onAuthStateChanged(auth, async u => {
+    $("msg").textContent = u ? "Olá, " + (u.displayName || u.email) + "!" : "Entre para dar seus palpites.";
     $("entrar").hidden = !!u;
     $("sair").hidden = !u;
+    $("app").hidden = !u;
+    $("admin").hidden = u?.uid !== ADMIN;
+    if (!u) return;
+    try {
+      await setDoc(doc(db, "jogadores", u.uid), { nome: u.displayName || "Sem nome" });
+      await carregar();
+    } catch (e) { erro(e); }
   });
 </script>
 </body>
